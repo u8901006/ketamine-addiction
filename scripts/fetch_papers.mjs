@@ -15,6 +15,33 @@ const SEARCH_QUERIES = [
   `(ketamine[Title/Abstract] OR esketamine[Title/Abstract]) AND ("treatment-resistant depression"[Title/Abstract] OR "chronic pain"[Title/Abstract] OR therapeutic[Title/Abstract] OR prescribing[Title/Abstract]) AND ("abuse liability"[Title/Abstract] OR misuse[Title/Abstract] OR dependence[Title/Abstract] OR addiction[Title/Abstract] OR diversion[Title/Abstract] OR "substance use disorder"[Title/Abstract])`,
 ];
 
+const USER_AGENT = "KetamineAddictionBot/1.0 (research aggregator)";
+// NCBI allows about 3 requests per second without an API key.
+const MIN_GAP_MS = 400;
+let lastRequestAt = 0;
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function pubmedGet(url, timeoutMs) {
+  for (let attempt = 1; attempt <= 4; attempt++) {
+    const wait = lastRequestAt + MIN_GAP_MS - Date.now();
+    if (wait > 0) await sleep(wait);
+    lastRequestAt = Date.now();
+    const resp = await fetch(url, {
+      headers: { "User-Agent": USER_AGENT },
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if ((resp.status === 429 || resp.status >= 500) && attempt < 4) {
+      const backoff = 2000 * attempt;
+      console.error(`[WARN] PubMed HTTP ${resp.status}, retrying in ${backoff / 1000}s...`);
+      await sleep(backoff);
+      continue;
+    }
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    return resp;
+  }
+}
+
 function parseArgs() {
   const args = process.argv.slice(2);
   const opts = { days: 7, maxPapers: 50, output: "papers.json" };
@@ -44,11 +71,7 @@ async function searchPapers(query, retmax = 50) {
   url.searchParams.set("retmode", "json");
 
   try {
-    const resp = await fetch(url.toString(), {
-      headers: { "User-Agent": "KetamineAddictionBot/1.0 (research aggregator)" },
-      signal: AbortSignal.timeout(30000),
-    });
-    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    const resp = await pubmedGet(url.toString(), 30000);
     const data = await resp.json();
     return data?.esearchresult?.idlist ?? [];
   } catch (err) {
@@ -65,11 +88,7 @@ async function fetchDetails(pmids) {
   url.searchParams.set("retmode", "xml");
 
   try {
-    const resp = await fetch(url.toString(), {
-      headers: { "User-Agent": "KetamineAddictionBot/1.0 (research aggregator)" },
-      signal: AbortSignal.timeout(60000),
-    });
-    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    const resp = await pubmedGet(url.toString(), 60000);
     const xml = await resp.text();
     return parseXml(xml);
   } catch (err) {
